@@ -1,0 +1,116 @@
+services:
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: powerpulse-namenode
+    restart: unless-stopped
+    ports:
+      - "9870:9870"
+      - "9000:9000"
+    environment:
+      - CLUSTER_NAME=powerpulse
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
+      - HDFS_CONF_dfs_replication=1
+      - HDFS_CONF_dfs_permissions_enabled=false
+    volumes:
+      - hadoop_namenode:/hadoop/dfs/name
+      - ./data:/data
+      - ./hadoop:/workspace/hadoop:ro
+      - ./hive:/workspace/hive:ro
+      - ./scripts:/workspace/scripts:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9870/jmx?qry=Hadoop:service=NameNode,name=NameNodeStatus"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: powerpulse-datanode
+    restart: unless-stopped
+    depends_on:
+      namenode:
+        condition: service_healthy
+    ports:
+      - "9864:9864"
+    environment:
+      - SERVICE_PRECONDITION=namenode:9870
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
+      - HDFS_CONF_dfs_replication=1
+      - HDFS_CONF_dfs_permissions_enabled=false
+    volumes:
+      - hadoop_datanode:/hadoop/dfs/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9864/jmx?qry=Hadoop:service=DataNode,name=DataNodeInfo"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  resourcemanager:
+    image: bde2020/hadoop-resourcemanager:2.0.0-hadoop3.2.1-java8
+    container_name: powerpulse-resourcemanager
+    restart: unless-stopped
+    depends_on:
+      namenode:
+        condition: service_healthy
+      datanode:
+        condition: service_healthy
+    ports:
+      - "8088:8088"
+    environment:
+      - SERVICE_PRECONDITION=namenode:9000 namenode:9870 datanode:9864
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8088/ws/v1/cluster/info"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 90s
+
+  nodemanager:
+    image: bde2020/hadoop-nodemanager:2.0.0-hadoop3.2.1-java8
+    container_name: powerpulse-nodemanager
+    restart: unless-stopped
+    depends_on:
+      resourcemanager:
+        condition: service_healthy
+    environment:
+      - SERVICE_PRECONDITION=resourcemanager:8088
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
+
+  hive:
+    image: apache/hive:4.0.0
+    container_name: powerpulse-hive
+    restart: unless-stopped
+    depends_on:
+      namenode:
+        condition: service_healthy
+      datanode:
+        condition: service_healthy
+    ports:
+      - "10000:10000"
+      - "10002:10002"
+    environment:
+      SERVICE_NAME: hiveserver2
+      SERVICE_OPTS: >-
+        -Dhive.server2.enable.doAs=false
+        -Dhive.metastore.warehouse.dir=hdfs://namenode:9000/user/hive/warehouse
+        -Dfs.defaultFS=hdfs://namenode:9000
+        -Dhive.server2.thrift.port=10000
+    volumes:
+      - ./config/hadoop/core-site.xml:/opt/hive/conf/core-site.xml:ro
+      - ./config/hadoop/hdfs-site.xml:/opt/hive/conf/hdfs-site.xml:ro
+      - ./hive:/workspace/hive:ro
+      - hive_warehouse:/opt/hive/data/warehouse
+    healthcheck:
+      test: ["CMD-SHELL", "beeline -u 'jdbc:hive2://localhost:10000/default' -e 'SHOW DATABASES;' 2>&1 | grep -q 'default' && echo ok"]
+      interval: 60s
+      timeout: 30s
+      retries: 5
+      start_period: 120s
+
+volumes:
+  hadoop_namenode:
+  hadoop_datanode:
+  hive_warehouse:
